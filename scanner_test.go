@@ -58,3 +58,34 @@ type Strings struct {
 	Hash []uint32
 	Data map[uint64][]byte
 }
+
+func TestScannerRecursiveType(t *testing.T) {
+	type Thing struct {
+		N int
+		P *Thing
+	}
+	for _, in := range []Thing{{N: 1}, {N: 2, P: &Thing{N: 3}}} {
+		data, err := Marshal(in)
+		if !assert.NoError(t, err) {
+			continue
+		}
+		var out Thing
+		assert.NoError(t, Unmarshal(data, &out))
+		assert.Equal(t, in, out)
+	}
+}
+
+func TestScannerRecursiveSlice(t *testing.T) {
+	type Tree struct {
+		Value    int
+		Children []Tree
+	}
+	in := Tree{Value: 1, Children: []Tree{{Value: 2}}}
+	data, err := Marshal(in)
+	if !assert.NoError(t, err) {
+		return
+	}
+	var out Tree
+	assert.NoError(t, Unmarshal(data, &out))
+	assert.Equal(t, in, out)
+}

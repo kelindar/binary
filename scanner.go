@@ -28,6 +28,33 @@ func scan(t reflect.Type) (c Codec, err error) {
 }
 
 func scanType(t reflect.Type) (Codec, error) {
+	return make(typeScanner).scan(t)
+}
+
+// Keep unfinished codecs local to a single scan. A recursive field can refer
+// back to its enclosing type before all of that type's fields are known.
+type typeScanner map[reflect.Type]*recursiveCodec
+
+type recursiveCodec struct{ Codec }
+
+func (s typeScanner) scan(t reflect.Type) (Codec, error) {
+	if ref, ok := s[t]; ok {
+		if ref == nil {
+			ref = new(recursiveCodec)
+			s[t] = ref
+		}
+		return ref, nil
+	}
+	s[t] = nil
+	codec, err := s.build(t)
+	if ref := s[t]; ref != nil {
+		ref.Codec = codec
+	}
+	delete(s, t)
+	return codec, err
+}
+
+func (s typeScanner) build(t reflect.Type) (Codec, error) {
 	if custom, ok := scanCustomCodec(t); ok {
 		if custom == nil {
 			return nil, errors.New("binary: GetBinaryCodec returned nil for " + t.String())
@@ -39,15 +66,15 @@ func scanType(t reflect.Type) (Codec, error) {
 	}
 	switch t.Kind() {
 	case reflect.Ptr:
-		return scanPointer(t)
+		return s.scanPointer(t)
 	case reflect.Array:
-		return scanArray(t)
+		return s.scanArray(t)
 	case reflect.Slice:
-		return scanSlice(t)
+		return s.scanSlice(t)
 	case reflect.Struct:
-		return scanStructCodec(t)
+		return s.scanStructCodec(t)
 	case reflect.Map:
-		return scanMap(t)
+		return s.scanMap(t)
 	default:
 		if c := scanPrimitive(t.Kind()); c != nil {
 			return c, nil
@@ -56,30 +83,30 @@ func scanType(t reflect.Type) (Codec, error) {
 	}
 }
 
-func scanPointer(t reflect.Type) (Codec, error) {
-	elemCodec, err := scanType(t.Elem())
+func (s typeScanner) scanPointer(t reflect.Type) (Codec, error) {
+	elemCodec, err := s.scan(t.Elem())
 	if err != nil {
 		return nil, err
 	}
 	return &reflectPointerCodec{elemCodec: elemCodec}, nil
 }
 
-func scanArray(t reflect.Type) (Codec, error) {
+func (s typeScanner) scanArray(t reflect.Type) (Codec, error) {
 	if codec := scanFixedWidth(t.Elem(), true, t.Len()); codec != nil {
 		return codec, nil
 	}
-	elemCodec, err := scanType(t.Elem())
+	elemCodec, err := s.scan(t.Elem())
 	if err != nil {
 		return nil, err
 	}
 	return &reflectCollectionCodec{elemCodec: elemCodec, array: true, length: t.Len()}, nil
 }
 
-func scanSlice(t reflect.Type) (Codec, error) {
+func (s typeScanner) scanSlice(t reflect.Type) (Codec, error) {
 	if codec := scanFixedWidth(t.Elem(), false, 0); codec != nil {
 		return codec, nil
 	}
-	elem, err := scanType(t.Elem())
+	elem, err := s.scan(t.Elem())
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +151,7 @@ func scanFixedWidth(elem reflect.Type, array bool, length int) Codec {
 	}
 }
 
-func scanStructCodec(t reflect.Type) (Codec, error) {
+func (s typeScanner) scanStructCodec(t reflect.Type) (Codec, error) {
 	n := t.NumField()
 	var (
 		hasTagged bool
@@ -170,7 +197,7 @@ func scanStructCodec(t reflect.Type) (Codec, error) {
 			maxTag = id
 		}
 		elem := field.Type.Elem()
-		codec, err := scanType(elem)
+		codec, err := s.scan(elem)
 		if err != nil {
 			return nil, err
 		}
@@ -196,7 +223,7 @@ func scanStructCodec(t reflect.Type) (Codec, error) {
 		if field.Name == "_" || field.PkgPath != "" || tag == "-" {
 			continue
 		}
-		codec, err := scanType(field.Type)
+		codec, err := s.scan(field.Type)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +277,7 @@ func newUnionCodec(arms []unionArm, maxTag uint64) *reflectUnionCodec {
 	return &reflectUnionCodec{arms: arms, byTag: byTag}
 }
 
-func scanMap(t reflect.Type) (Codec, error) {
+func (s typeScanner) scanMap(t reflect.Type) (Codec, error) {
 	switch t {
 	case reflect.TypeFor[map[string][]byte]():
 		return stringMapCodec[[]byte]{}, nil
@@ -261,11 +288,11 @@ func scanMap(t reflect.Type) (Codec, error) {
 	case reflect.TypeFor[map[string]uint64]():
 		return stringMapCodec[uint64]{}, nil
 	}
-	key, err := scanType(t.Key())
+	key, err := s.scan(t.Key())
 	if err != nil {
 		return nil, err
 	}
-	val, err := scanType(t.Elem())
+	val, err := s.scan(t.Elem())
 	if err != nil {
 		return nil, err
 	}
